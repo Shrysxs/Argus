@@ -37,7 +37,7 @@ export function DecisionRow({ d, showSeal = false }: { d: DecisionRowData; showS
           {d.status === "no_quorum" && <span className="text-destructive">no quorum</span>}
           {d.outcome && d.outcome.correct !== null && (
             <span className={d.outcome.correct ? "text-success" : "text-destructive"}>
-              {d.outcome.correct ? "✓ correct" : "✗ wrong"}
+              {d.outcome.correct ? "correct" : "wrong"}
             </span>
           )}
         </span>

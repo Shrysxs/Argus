@@ -175,7 +175,7 @@ export default async function DecisionPage({ params }: Props) {
                 <dl className="divide-y divide-border">
                   <Field label="Result">
                     <span className={`font-mono text-xs font-semibold ${d.outcome.correct ? "text-success" : "text-destructive"}`}>
-                      {d.outcome.correct ? "✓ Correct" : "✗ Wrong"}
+                      {d.outcome.correct ? "Correct" : "Wrong"}
                     </span>
                   </Field>
                   <Field label={`${d.outcome.horizonDays}-day return`}>
