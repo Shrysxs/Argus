@@ -15,6 +15,7 @@ import type {
 // Re-export shared types so consumers can import everything chain-related
 // from a single package if they prefer.
 export type { DecisionPayload, DecisionRecord, LogFilter, VerifiedDecision, WalletSession };
+export { TransactionRevertedError } from "./verify";
 
 /**
  * Chain-agnostic interface for on-chain operations (AGENTS.md §4.1).
@@ -51,10 +52,11 @@ export interface ChainAdapter {
    * - No funds are moved or held (§4.3, §9).
    * - Returns only after the transaction is confirmed (finality).
    *
+   * @param onSubmitted - Awaited after broadcast, before waiting for the receipt.
    * @throws If the transaction fails, the signer is unavailable, or the
    *         chain is unreachable. Must never silently drop a failure (§2 principle 5).
    */
-  recordDecision(input: DecisionPayload): Promise<{ txHash: string }>;
+  recordDecision(input: DecisionPayload, onSubmitted?: (txHash: string) => Promise<void>): Promise<{ txHash: string }>;
 
   /**
    * Retrieve historical decision records from on-chain event logs.

@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { listSealedDecisions } from "@/lib/decisions";
+import { cachedSealedDecisions } from "@/lib/public-data";
 import { PageContainer, PageHeader } from "@/components/page-header";
 import { DecisionRow } from "@/components/decision-row";
 import { DecisionCard } from "@/components/decision-card";
@@ -14,21 +14,25 @@ export const metadata: Metadata = {
   description: "Every Argus committee decision that has been sealed on-chain, with votes, reasoning and source data.",
 };
 
-type Props = { searchParams: Promise<{ page?: string; asset?: string; view?: string }> };
+type Props = { searchParams: Promise<{ page?: string | string[]; asset?: string | string[]; view?: string | string[] }> };
 
 const PAGE_SIZE = 25;
 
 const COLUMNS = ["BUY", "HOLD", "SELL", "NONE"] as const;
 
+function first(value: string | string[] | undefined) {
+  return Array.isArray(value) ? value[0] : value;
+}
+
 export default async function DecisionsPage({ searchParams }: Props) {
   const sp = await searchParams;
-  const requestedPage = /^\d+$/.test(sp.page ?? "") ? Number(sp.page) : 1;
-  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
-  const asset = sp.asset?.toUpperCase().replace(/[^A-Z0-9]/g, "") || undefined;
-  const view = sp.view === "table" ? "table" : "wall";
+  const rawPage = first(sp.page) ?? "";
+  const page = /^\d+$/.test(rawPage) ? Math.min(1_000_000, Math.max(1, Number(rawPage))) : 1;
+  const asset = first(sp.asset)?.toUpperCase().replace(/[^A-Z0-9]/g, "") || undefined;
+  const view = first(sp.view) === "table" ? "table" : "wall";
   const hrefFor = (p: number, v: string = view) => `/decisions?page=${p}&view=${v}${asset ? `&asset=${asset}` : ""}`;
 
-  const data = await listSealedDecisions({ page, asset, pageSize: PAGE_SIZE });
+  const data = await cachedSealedDecisions({ page, asset, pageSize: PAGE_SIZE });
   if (page > data.totalPages) redirect(hrefFor(data.totalPages));
 
   return (

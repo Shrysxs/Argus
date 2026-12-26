@@ -5,6 +5,13 @@ import { monadTestnet } from "viem/chains";
 import type { DecisionPayload, VerifiedDecision } from "@argus/shared-types";
 import { MONAD_TESTNET_RPC_URL, REGISTRY_ABI, encodeDecision } from "./registry";
 
+export class TransactionRevertedError extends Error {
+  constructor(txHash: string) {
+    super(`Transaction reverted: ${txHash}`);
+    this.name = "TransactionRevertedError";
+  }
+}
+
 export function createMonadPublicClient(rpcUrl: string = MONAD_TESTNET_RPC_URL): PublicClient {
   return createPublicClient({ chain: monadTestnet, transport: http(rpcUrl) }) as PublicClient;
 }
@@ -24,7 +31,8 @@ export async function verifyDecisionTx(
 
   const receipt = await client.getTransactionReceipt({ hash: txHash as Hex }).catch(() => null);
   if (!receipt) throw new Error("Transaction not found or not yet mined");
-  if (receipt.status !== "success") throw new Error("Transaction reverted");
+  if (receipt.status === "reverted") throw new TransactionRevertedError(txHash);
+  if (receipt.status !== "success") throw new Error("Unknown transaction status");
 
   const events = parseEventLogs({ abi: REGISTRY_ABI, logs: receipt.logs, eventName: "DecisionRecorded" }).filter(
     (l) => l.address.toLowerCase() === registryAddress.toLowerCase(),

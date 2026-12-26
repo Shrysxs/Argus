@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { encodeAbiParameters, encodeEventTopics, type PublicClient } from "viem";
 import type { DecisionPayload } from "@argus/shared-types";
 import { MonadChainAdapter } from "./monad";
-import { REGISTRY_ABI, encodeDecision } from "./registry";
+import { MONAD_TESTNET_CHAIN_ID, REGISTRY_ABI, encodeDecision } from "./registry";
+import { TransactionRevertedError } from "./verify";
 
 const REGISTRY = "0x1001b9a1c69e513f7d463e3578bdee7b94295919";
 const SENDER = "0x00000000000000000000000000000000000000aa";
@@ -56,7 +57,7 @@ describe("MonadChainAdapter.verifyDecision", () => {
   });
 
   test("rejects reverted and unknown transactions", async () => {
-    await assert.rejects(adapterWith({ status: "reverted", blockNumber: 1n, logs: [] }).verifyDecision(TX, payload), /reverted/);
+    await assert.rejects(adapterWith({ status: "reverted", blockNumber: 1n, logs: [] }).verifyDecision(TX, payload), TransactionRevertedError);
     await assert.rejects(adapterWith(null).verifyDecision(TX, payload), /not found/);
     await assert.rejects(adapterWith(null).verifyDecision("0x1234", payload), /Invalid transaction hash/);
   });
@@ -78,4 +79,38 @@ describe("encodeDecision", () => {
     assert.throws(() => encodeDecision({ ...payload, consensus: { ...payload.consensus, recommendation: "NONE" as any } }));
     assert.throws(() => encodeDecision({ ...payload, timestamp: undefined as any }));
   });
+});
+
+test("recordDecision awaits the submission callback before checking the receipt", async (t) => {
+  const replies: Record<string, unknown> = {
+    eth_chainId: `0x${MONAD_TESTNET_CHAIN_ID.toString(16)}`,
+    eth_getTransactionCount: "0x0",
+    eth_getBlockByNumber: { baseFeePerGas: "0x1" },
+    eth_maxPriorityFeePerGas: "0x1",
+    eth_estimateGas: "0x186a0",
+    eth_sendRawTransaction: TX,
+  };
+  let sent = false;
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const { id, method } = await new Request(input, init).json();
+    if (method === "eth_fillTransaction") {
+      return Response.json({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } });
+    }
+    assert.ok(method in replies, `Unexpected RPC method: ${method}`);
+    if (method === "eth_sendRawTransaction") sent = true;
+    return Response.json({ jsonrpc: "2.0", id, result: replies[method] });
+  });
+  let submitted: string | undefined;
+  const client = {
+    waitForTransactionReceipt: async () => {
+      assert.equal(submitted, TX);
+      return { status: "reverted" };
+    },
+  } as unknown as PublicClient;
+  const adapter = new MonadChainAdapter({ rpcUrl: "http://localhost", signerPrivateKey: `0x${"01".repeat(32)}`, publicClient: client });
+  await assert.rejects(adapter.recordDecision(payload, async (hash) => {
+    assert.equal(sent, true);
+    await Promise.resolve();
+    submitted = hash;
+  }), TransactionRevertedError);
 });

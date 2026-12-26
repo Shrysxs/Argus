@@ -3,8 +3,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ExternalLink, Lock, ShieldCheck } from "lucide-react";
 import { explorerTxUrl } from "@argus/chain-adapters/browser";
-import { getSessionUser } from "@/lib/auth/session";
-import { getDecision } from "@/lib/decisions";
+import { getPageUser } from "@/lib/auth/session";
+import { getDecision, getDecisionTitle } from "@/lib/decisions";
 import { buildSealPayload, isSealable } from "@/lib/analysis/seal-payload";
 import { publicChainConfig } from "@/lib/chain-public";
 import { formatDateTime, formatPct, formatUsd, shortAddress } from "@/lib/format";
@@ -26,7 +26,7 @@ type Props = { params: Promise<{ id: string }> };
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id } = await params;
-  const d = await getDecision(id, null).catch(() => null);
+  const d = await getDecisionTitle(id).catch(() => null);
   if (!d) return { title: "Decision", robots: { index: false } };
   const title = `${d.asset}: ${d.recommendation} at ${d.confidence.toFixed(1)}% confidence`;
   return {
@@ -46,7 +46,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 
 export default async function DecisionPage({ params }: Props) {
   const { id } = await params;
-  const viewer = await getSessionUser().catch(() => null);
+  const viewer = await getPageUser().catch(() => null);
   const d = await getDecision(id, viewer?.id ?? null);
   if (!d) notFound();
 

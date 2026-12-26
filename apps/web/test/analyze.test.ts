@@ -4,6 +4,9 @@ import type { MarketDataSnapshot, AgentVote } from "@argus/shared-types";
 import { runSyndicate } from "@argus/agents";
 import { computeConsensus } from "@argus/consensus";
 import { POST as analyzeHandler, MIN_RESPONSIVE_AGENTS } from "../app/api/analyze/route";
+import { createSession } from "../lib/auth/session";
+import { ANALYSIS_COST_CENTS, chargeCredits } from "../lib/billing";
+import { db } from "../lib/db";
 
 const mockSnapshot: MarketDataSnapshot = {
   snapshotId: "test-snapshot-1",
@@ -29,6 +32,44 @@ describe("POST /api/analyze Orchestration & Auth Flow", () => {
     assert.strictEqual(res.status, 401);
     const body = await res.json();
     assert.strictEqual(body.error, "Unauthorized");
+  });
+
+  test("Concurrent analysis requests consume the limit before checking credits", { skip: ANALYSIS_COST_CENTS === 0 }, async (t) => {
+    const user = await db.user.create({ data: { email: `analyze_${crypto.randomUUID()}@argus.test`, passwordHash: "x", creditsCents: 0 } });
+    t.after(async () => { await db.user.delete({ where: { id: user.id } }); });
+    const session = await createSession(user.id);
+
+    const responses = await Promise.all(Array.from({ length: 20 }, () => analyzeHandler(new Request("http://x/api/analyze", {
+      method: "POST", headers: { cookie: `argus_session=${session}` },
+    }))));
+    assert.strictEqual(responses.filter((res) => res.status === 402).length, 5);
+    const blocked = responses.filter((res) => res.status === 429);
+    assert.strictEqual(blocked.length, 15);
+    assert.ok(blocked.every((res) => Number(res.headers.get("retry-after")) > 0));
+  });
+
+  test("A stale charge can fund the next request when the session balance is zero", { skip: ANALYSIS_COST_CENTS === 0 }, async (t) => {
+    const user = await db.user.create({
+      data: { email: `analyze_${crypto.randomUUID()}@argus.test`, passwordHash: "x", creditsCents: ANALYSIS_COST_CENTS },
+    });
+    t.after(async () => { await db.user.delete({ where: { id: user.id } }); });
+    const session = await createSession(user.id);
+    const reference = `pending:${crypto.randomUUID()}`;
+    await chargeCredits(user.id, ANALYSIS_COST_CENTS, "analysis", reference);
+    await db.creditTransaction.updateMany({
+      where: { userId: user.id, reference },
+      data: { createdAt: new Date(Date.now() - 11 * 60_000) },
+    });
+    t.mock.method(globalThis, "fetch", async () => Response.json([]));
+
+    const res = await analyzeHandler(new Request("http://x/api/analyze", {
+      method: "POST",
+      headers: { cookie: `argus_session=${session}` },
+      body: JSON.stringify({ asset: "NON_EXISTENT_COIN_XYZ_999" }),
+    }));
+    assert.strictEqual(res.status, 400);
+    const account = await db.user.findUniqueOrThrow({ where: { id: user.id } });
+    assert.strictEqual(account.creditsCents, ANALYSIS_COST_CENTS);
   });
 
   test("Successful full-syndicate call: 5 of 5 agents respond", async () => {

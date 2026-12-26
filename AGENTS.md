@@ -99,7 +99,7 @@ Chain is explicitly undecided. Don't let that block building. The move is:
 ```ts
 interface ChainAdapter {
   chainId: number | string;
-  recordDecision(input: DecisionPayload): Promise<{ txHash: string }>;
+  recordDecision(input: DecisionPayload, onSubmitted?: (txHash: string) => Promise<void>): Promise<{ txHash: string }>;
   getDecisionLogs(filter?: LogFilter): Promise<DecisionRecord[]>;
   // Prove a tx (e.g. user-signed) emitted a DecisionRecorded event matching
   // `expected` field-for-field. Never trust a client-supplied tx hash without it.

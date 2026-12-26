@@ -17,7 +17,7 @@ import {
   decisionArgs,
   encodeDecision,
 } from "./registry";
-import { createMonadPublicClient, verifyDecisionTx } from "./verify";
+import { createMonadPublicClient, TransactionRevertedError, verifyDecisionTx } from "./verify";
 
 export interface MonadChainAdapterConfig {
   registryAddress?: string;
@@ -71,7 +71,7 @@ export class MonadChainAdapter implements ChainAdapter {
     return Boolean(this.signerKey && /^0x[0-9a-fA-F]{64}$/.test(this.signerKey));
   }
 
-  async recordDecision(input: DecisionPayload): Promise<{ txHash: string }> {
+  async recordDecision(input: DecisionPayload, onSubmitted?: (txHash: string) => Promise<void>): Promise<{ txHash: string }> {
     const encoded = encodeDecision(input);
     const wallet = createWalletClient({ account: this.account, chain: monadTestnet, transport: http(this.rpcUrl) });
 
@@ -87,10 +87,10 @@ export class MonadChainAdapter implements ChainAdapter {
       throw new Error(`On-chain recordDecision failed: ${err instanceof Error ? err.message : String(err)}`);
     }
 
-    const receipt = await this.publicClient.waitForTransactionReceipt({ hash: txHash, timeout: 60_000 });
-    if (receipt.status !== "success") {
-      throw new Error(`On-chain transaction reverted: ${txHash}`);
-    }
+    await onSubmitted?.(txHash);
+    const receipt = await this.publicClient.waitForTransactionReceipt({ hash: txHash, timeout: 60_000, checkReplacement: false });
+    if (receipt.status === "reverted") throw new TransactionRevertedError(txHash);
+    if (receipt.status !== "success") throw new Error(`Unknown transaction status: ${txHash}`);
     return { txHash };
   }
 

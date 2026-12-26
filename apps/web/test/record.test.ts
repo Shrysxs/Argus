@@ -1,7 +1,7 @@
 import { test, describe, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import type { DecisionPayload, VerifiedDecision } from "@argus/shared-types";
-import { MonadChainAdapter } from "@argus/chain-adapters";
+import { MonadChainAdapter, TransactionRevertedError } from "@argus/chain-adapters";
 import { POST as recordHandler } from "../app/api/record/route";
 import { db } from "../lib/db";
 import { createSession } from "../lib/auth/session";
@@ -14,21 +14,24 @@ const TX2 = `0x${"f6".repeat(32)}`;
 
 class FakeAdapter extends MonadChainAdapter {
   recorded: DecisionPayload[] = [];
-  verifyResult: "ok" | "mismatch" = "ok";
-  failRecord = false;
+  verifyResult: "ok" | "mismatch" | "missing" | "reverted" = "ok";
+  recordError?: Error;
   constructor(private configured = true) {
     super({ signerPrivateKey: "" });
   }
   override get signerConfigured() {
     return this.configured;
   }
-  override async recordDecision(p: DecisionPayload) {
-    if (this.failRecord) throw new Error("On-chain transaction reverted: 0xdead");
+  override async recordDecision(p: DecisionPayload, onSubmitted?: (hash: string) => Promise<void>) {
     this.recorded.push(p);
+    await onSubmitted?.(TX);
+    if (this.recordError) throw this.recordError;
     return { txHash: TX };
   }
   override async verifyDecision(txHash: string, _p: DecisionPayload): Promise<VerifiedDecision> {
     if (this.verifyResult === "mismatch") throw new Error("Transaction does not contain a DecisionRecorded event matching this analysis");
+    if (this.verifyResult === "missing") throw new Error("Transaction not found or not yet mined");
+    if (this.verifyResult === "reverted") throw new TransactionRevertedError(txHash);
     return { txHash, sender: "0x00000000000000000000000000000000000000aa", blockNumber: "7" };
   }
 }
@@ -150,12 +153,85 @@ describe("POST /api/record", () => {
 
   test("chain failure surfaces loudly and releases the claim for retry", async () => {
     const row = await makeAnalysis();
-    adapter.failRecord = true;
+    adapter.recordError = new TransactionRevertedError(TX);
     const res = await recordHandler(req({ id: row.id }, session));
     assert.equal(res.status, 502);
     assert.match((await res.json()).error, /reverted/);
     const after = await db.analyzeResult.findUniqueOrThrow({ where: { id: row.id } });
     assert.equal(after.sealed, false);
     assert.equal(after.sealedBy, null);
+    assert.equal(after.txHash, null);
+  });
+
+  test("receipt timeout preserves the hash and retries confirmation without resending", async () => {
+    const row = await makeAnalysis();
+    adapter.recordError = new Error("Receipt timed out");
+    const res = await recordHandler(req({ id: row.id }, session));
+    assert.equal(res.status, 202);
+    const body = await res.json();
+    assert.match(body.error, /still being confirmed.*try again shortly/i);
+    assert.equal(body.txHash, undefined);
+    const pending = await db.analyzeResult.findUniqueOrThrow({ where: { id: row.id } });
+    assert.equal(pending.sealed, false);
+    assert.equal(pending.sealedBy, "backend_pending");
+    assert.equal(pending.txHash, TX);
+
+    adapter.verifyResult = "missing";
+    assert.equal((await recordHandler(req({ id: row.id }, session))).status, 202);
+    adapter.verifyResult = "ok";
+    assert.equal((await recordHandler(req({ id: row.id }, session))).status, 200);
+    assert.equal(adapter.recorded.length, 1);
+    const sealed = await db.analyzeResult.findUniqueOrThrow({ where: { id: row.id } });
+    assert.equal(sealed.sealed, true);
+    assert.equal(sealed.txHash, TX);
+  });
+
+  test("retrying a reverted relayer transaction releases the claim and hash", async () => {
+    const row = await makeAnalysis({ sealedBy: "backend_pending", txHash: TX });
+    adapter.verifyResult = "reverted";
+    assert.equal((await recordHandler(req({ id: row.id }, session))).status, 502);
+    const after = await db.analyzeResult.findUniqueOrThrow({ where: { id: row.id } });
+    assert.equal(after.sealed, false);
+    assert.equal(after.sealedBy, null);
+    assert.equal(after.txHash, null);
+    assert.equal(adapter.recorded.length, 0);
+  });
+
+  test("wallet sealing is rejected while a relayer transaction is pending", async () => {
+    const row = await makeAnalysis({ sealedBy: "backend_pending", txHash: TX });
+    const res = await recordHandler(req({ id: row.id, txHash: TX2 }, session));
+    assert.equal(res.status, 409);
+    assert.match((await res.json()).error, /relayer seal is already in progress/i);
+    const after = await db.analyzeResult.findUniqueOrThrow({ where: { id: row.id } });
+    assert.equal(after.sealed, false);
+    assert.equal(after.txHash, TX);
+  });
+
+  test("wallet verification cannot overwrite a claim acquired while it was running", async (t) => {
+    const row = await makeAnalysis();
+    const verify = adapter.verifyDecision.bind(adapter);
+    t.mock.method(adapter, "verifyDecision", async (hash: string, payload: DecisionPayload) => {
+      adapter.recordError = new Error("Receipt timed out");
+      assert.equal((await recordHandler(req({ id: row.id }, session))).status, 202);
+      return verify(hash, payload);
+    });
+
+    assert.equal((await recordHandler(req({ id: row.id, txHash: TX2 }, session))).status, 409);
+    const after = await db.analyzeResult.findUniqueOrThrow({ where: { id: row.id } });
+    assert.equal(after.sealed, false);
+    assert.equal(after.sealedBy, "backend_pending");
+    assert.equal(after.txHash, TX);
+  });
+
+  test("a submission whose hash could not be saved keeps the relayer claim", async () => {
+    await makeAnalysis({ sealed: true, txHash: TX });
+    const row = await makeAnalysis();
+    assert.equal((await recordHandler(req({ id: row.id }, session))).status, 202);
+    const after = await db.analyzeResult.findUniqueOrThrow({ where: { id: row.id } });
+    assert.equal(after.sealed, false);
+    assert.equal(after.sealedBy, "backend_pending");
+    assert.equal(after.txHash, null);
+    assert.equal((await recordHandler(req({ id: row.id }, session))).status, 202);
+    assert.equal(adapter.recorded.length, 1);
   });
 });

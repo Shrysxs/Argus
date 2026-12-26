@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { getSessionUser } from "@/lib/auth/session";
+import { getPageUser } from "@/lib/auth/session";
 import { db } from "@/lib/db";
 import { PageContainer, PageHeader } from "@/components/page-header";
 import { DecisionRow } from "@/components/decision-row";
@@ -14,7 +14,7 @@ const PAGE_SIZE = 20;
 type Props = { searchParams: Promise<{ page?: string; filter?: string }> };
 
 export default async function HistoryPage({ searchParams }: Props) {
-  const user = await getSessionUser();
+  const user = await getPageUser();
   if (!user) redirect("/login?next=/history");
 
   const sp = await searchParams;
@@ -23,21 +23,21 @@ export default async function HistoryPage({ searchParams }: Props) {
   const filter = sp.filter === "sealed" || sp.filter === "unsealed" ? sp.filter : "all";
   const where = { userId: user.id, ...(filter === "all" ? {} : { sealed: filter === "sealed" }) };
 
-  const [total, sealedCount] = await Promise.all([
+  const [total, sealedCount, items] = await Promise.all([
     db.analyzeResult.count({ where }),
     db.analyzeResult.count({ where: { userId: user.id, sealed: true } }),
+    db.analyzeResult.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      skip: Math.min((page - 1) * PAGE_SIZE, 2_147_483_647),
+      take: PAGE_SIZE,
+      select: { id: true, asset: true, recommendation: true, confidence: true, disagreement: true, sealed: true, status: true, createdAt: true },
+    }),
   ]);
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const hrefFor = (p: number) => `/history?page=${p}${filter !== "all" ? `&filter=${filter}` : ""}`;
   if (page > totalPages) redirect(hrefFor(totalPages));
 
-  const items = await db.analyzeResult.findMany({
-    where,
-    orderBy: { createdAt: "desc" },
-    skip: (page - 1) * PAGE_SIZE,
-    take: PAGE_SIZE,
-    select: { id: true, asset: true, recommendation: true, confidence: true, disagreement: true, sealed: true, status: true, createdAt: true },
-  });
   const tab = (value: string, label: string) => (
     <Link
       href={value === "all" ? "/history" : `/history?filter=${value}`}

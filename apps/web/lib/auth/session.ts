@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
+import { cache } from "react";
 import { db } from "../db";
 
 export const SESSION_COOKIE_NAME = "argus_session";
@@ -99,10 +100,13 @@ export async function getSessionUser(reqOrToken?: Request | string) {
   };
 }
 
+// One session lookup per page render.
+export const getPageUser = cache(() => getSessionUser());
+
 /** Destroy the current session (or the one for `token`) and clear the cookie. */
 export async function destroySession(token?: string): Promise<void> {
   const t = token ?? (await readToken());
-  if (t) await db.session.delete({ where: { id: hashSessionToken(t) } }).catch(() => {});
+  if (t) await db.session.deleteMany({ where: { id: hashSessionToken(t) } });
   try {
     const cookieStore = await cookies();
     cookieStore.set(SESSION_COOKIE_NAME, "", {

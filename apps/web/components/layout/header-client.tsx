@@ -202,7 +202,6 @@ export function HeaderClient({ user }: { user: HeaderUser | null }) {
               <Link
                 key={item.href}
                 href={item.href}
-                prefetch={true}
                 onNavigate={() => setOpen(false)}
                 aria-current={isActive(pathname, item.href) ? "page" : undefined}
                 className={cn("py-2.5 text-base", isActive(highlighted, item.href) ? "font-semibold text-foreground" : "text-muted-foreground")}
@@ -215,7 +214,7 @@ export function HeaderClient({ user }: { user: HeaderUser | null }) {
             {user ? (
               <>
                 {walletControl}
-                <Link href="/account" prefetch={true} onNavigate={() => setOpen(false)} className="inline-flex h-10 items-center rounded-full border border-border px-4 font-mono text-xs">
+                <Link href="/account" onNavigate={() => setOpen(false)} className="inline-flex h-10 items-center rounded-full border border-border px-4 font-mono text-xs">
                   {formatUsd(user.creditsUsd)} credits
                 </Link>
                 <button type="button" onClick={logout} className="inline-flex h-10 items-center rounded-full border border-border px-4 text-xs">
@@ -224,8 +223,8 @@ export function HeaderClient({ user }: { user: HeaderUser | null }) {
               </>
             ) : (
               <>
-                <Link href="/login" prefetch={true} onNavigate={() => setOpen(false)} className="inline-flex h-10 items-center rounded-full border border-border px-4 text-xs">Log in</Link>
-                <Link href="/signup" prefetch={true} onNavigate={() => setOpen(false)} className="inline-flex h-10 items-center rounded-full bg-foreground px-4 text-xs font-semibold text-background">Get started</Link>
+                <Link href="/login" onNavigate={() => setOpen(false)} className="inline-flex h-10 items-center rounded-full border border-border px-4 text-xs">Log in</Link>
+                <Link href="/signup" onNavigate={() => setOpen(false)} className="inline-flex h-10 items-center rounded-full bg-foreground px-4 text-xs font-semibold text-background">Get started</Link>
               </>
             )}
           </div>

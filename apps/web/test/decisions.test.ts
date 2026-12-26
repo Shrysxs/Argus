@@ -4,7 +4,8 @@ import type { AgentRunResult } from "@argus/shared-types";
 import { sha256, computePromptVersionHash, computeReasoningHash } from "@argus/data-layer";
 import { db } from "../lib/db";
 import { runAnalysis } from "../lib/analysis/run-analysis";
-import { getDecision, listSealedDecisions } from "../lib/decisions";
+import { getDecision, getDecisionTitle, listSealedDecisions } from "../lib/decisions";
+import { GET as decisionsHandler } from "../app/api/decisions/route";
 
 const AGENTS = ["value-hunter", "momentum-trader", "macro-analyst", "onchain-sleuth", "risk-guardian"];
 
@@ -80,11 +81,19 @@ describe("public decision records", () => {
   });
 
   test("sealed decisions become public and appear in the feed without user ids", async () => {
+    assert.equal(await getDecisionTitle(decisionId), null);
     await db.analyzeResult.update({ where: { id: decisionId }, data: { sealed: true, txHash: `0x${"9".repeat(64)}`, sealedAt: new Date(), sealedBy: "backend" } });
     const pub = await getDecision(decisionId, null);
     assert.ok(pub);
     assert.equal("userId" in pub!, false);
+    assert.deepEqual(await getDecisionTitle(decisionId), { asset: "PEPE", recommendation: pub!.recommendation, confidence: pub!.confidence });
     const feed = await listSealedDecisions({ asset: "pepe" });
     assert.ok(feed.items.some((i) => i.id === decisionId));
+  });
+
+  test("the public feed accepts a fractional page and truncates it", async () => {
+    const res = await decisionsHandler(new Request("http://x/api/decisions?page=1.5"));
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).page, 1);
   });
 });

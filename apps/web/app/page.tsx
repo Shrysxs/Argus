@@ -7,7 +7,7 @@ import SpotlightCard from "@/components/react-bits/SpotlightCard";
 import { OfficeScene, VaultScene } from "@/components/scenes";
 import { ArrowRight } from "lucide-react";
 import { AGENT_ROSTER } from "@/lib/agents";
-import { getPublicStats, listSealedDecisions } from "@/lib/decisions";
+import { cachedPublicStats, cachedSealedDecisions } from "@/lib/public-data";
 import { DecisionCard } from "@/components/decision-card";
 import { AssetIcon } from "@/components/asset-icon";
 import { VoteBadge } from "@/components/vote-badge";
@@ -39,7 +39,7 @@ const STEPS = [
 
 async function loadHome() {
   try {
-    const [stats, recent] = await Promise.all([getPublicStats(), listSealedDecisions({ pageSize: 6 })]);
+    const [stats, recent] = await Promise.all([cachedPublicStats(), cachedSealedDecisions({ pageSize: 6 })]);
     return { stats, recent: recent.items, failed: false };
   } catch (error) {
     console.error("Landing page: live data unavailable", error);
@@ -62,8 +62,8 @@ export default async function LandingPage() {
             An AI investment committee you can audit.
           </h1>
             <p className="mt-4 max-w-xl text-base leading-relaxed text-muted-foreground sm:text-lg">
-              Five AI analysts assess each crypto asset independently. Their votes, their reasoning and the exact data they used are hashed,
-              and the hashes are sealed on-chain. Every analyst’s track record is public.
+              Five AI analysts assess each crypto asset independently. The decision and fingerprints of the data and instructions behind it
+              are sealed on-chain. Every analyst’s track record is public.
             </p>
             <div className="mt-6 flex flex-wrap gap-3">
               <Link href="/signup" className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-6 sm:w-auto text-sm font-semibold text-background press hover:bg-foreground/90">
@@ -184,7 +184,7 @@ export default async function LandingPage() {
           <h2 className="font-serif text-3xl">Every claim on this site can be checked without us</h2>
           <p className="mt-4 max-w-3xl text-muted-foreground">
             Each decision page has a “Verify independently” button that recomputes every hash in your browser and reads the
-              on-chain event straight from a public Monad RPC. <mark>If anything was edited after sealing, it fails.</mark>
+              on-chain event straight from a public Monad RPC. <mark>If the decision, data or prompts were edited after sealing, it fails.</mark>
           </p>
             <dl className="mt-6 divide-y divide-border text-sm">
             {[

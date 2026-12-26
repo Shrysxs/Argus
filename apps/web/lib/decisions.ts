@@ -60,6 +60,14 @@ export async function getDecision(id: string, viewerId: string | null) {
 
 export type DecisionDetail = NonNullable<Awaited<ReturnType<typeof getDecision>>>;
 
+export async function getDecisionTitle(id: string) {
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) return null;
+  return db.analyzeResult.findUnique({
+    where: { id, sealed: true },
+    select: { asset: true, recommendation: true, confidence: true },
+  });
+}
+
 export interface ListOptions {
   page?: number;
   pageSize?: number;
@@ -94,10 +102,9 @@ export async function listSealedDecisions({ page = 1, pageSize = 20, asset }: Li
 }
 
 export async function getPublicStats() {
-  const [sealed, assets, last] = await Promise.all([
+  const [sealed, assets] = await Promise.all([
     db.analyzeResult.count({ where: { sealed: true } }),
     db.analyzeResult.findMany({ where: { sealed: true }, distinct: ["asset"], select: { asset: true } }),
-    db.analyzeResult.findFirst({ where: { sealed: true }, orderBy: { sealedAt: "desc" }, select: { sealedAt: true } }),
   ]);
-  return { sealedDecisions: sealed, assetsCovered: assets.length, lastSealedAt: last?.sealedAt ?? null };
+  return { sealedDecisions: sealed, assetsCovered: assets.length };
 }

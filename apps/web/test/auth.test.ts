@@ -2,7 +2,7 @@ import { test, describe, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { validateEmail, validatePassword, calculatePasswordStrength } from "../lib/auth/validation";
 import { hashPassword, verifyPassword } from "../lib/auth/password";
-import { checkRateLimit, recordFailedAttempt, resetRateLimit } from "../lib/auth/rate-limit";
+import { checkRateLimit, consumeRateLimit, recordFailedAttempt, resetRateLimit } from "../lib/auth/rate-limit";
 import { POST as signupHandler } from "../app/api/auth/signup/route";
 import { POST as loginHandler } from "../app/api/auth/login/route";
 
@@ -84,6 +84,16 @@ describe("Rate Limiter", () => {
     assert.ok((check.retryAfterSeconds ?? 0) > 0);
   });
 
+  test("allows exactly five of twenty parallel in-memory consumes", async (t) => {
+    const redisUrl = process.env.UPSTASH_REDIS_REST_URL;
+    delete process.env.UPSTASH_REDIS_REST_URL;
+    t.after(() => {
+      if (redisUrl !== undefined) process.env.UPSTASH_REDIS_REST_URL = redisUrl;
+    });
+    const results = await Promise.all(Array.from({ length: 20 }, () => consumeRateLimit("consume:parallel", 5)));
+    assert.strictEqual(results.filter((result) => result.allowed).length, 5);
+  });
+
   test("Signup Rate Limiting blocks repeated signup spam attempts", async () => {
     const req = new Request("http://localhost:3000/api/auth/signup", {
       method: "POST",
@@ -140,9 +150,11 @@ describe("Authentication Integration & Session Cookie Flow (Real Database & Rout
   const testPassword = "Password123!";
 
   test("Signup Flow: calls POST /api/auth/signup, creates user in real database, returns 201", async () => {
+    const ip = `127.0.0.1-${Date.now()}`;
+    const headers = { "Content-Type": "application/json", "x-forwarded-for": ip };
     const req = new Request("http://localhost:3000/api/auth/signup", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "x-forwarded-for": `127.0.0.1-${Date.now()}` },
+      headers,
       body: JSON.stringify({ email: testEmail, password: testPassword }),
     });
 
@@ -157,6 +169,14 @@ describe("Authentication Integration & Session Cookie Flow (Real Database & Rout
     const dbUser = await db.user.findUnique({ where: { email: testEmail } });
     assert.ok(dbUser);
     assert.strictEqual(dbUser.email, testEmail);
+
+    const invalidReq = new Request("http://localhost:3000/api/auth/signup", {
+      method: "POST", headers, body: JSON.stringify({ email: "invalid", password: testPassword }),
+    });
+    for (let i = 0; i < 4; i++) {
+      assert.strictEqual((await signupHandler(invalidReq.clone())).status, 400);
+    }
+    assert.strictEqual((await signupHandler(invalidReq)).status, 429);
   });
 
   test("Duplicate Email Rejection: rejects duplicate registration with 409 Conflict", async () => {

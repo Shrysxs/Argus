@@ -13,13 +13,19 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Forbidden: Admin privileges required to grant credit top-ups." }, { status: 403 });
   }
 
-  const body = (await req.json().catch(() => ({}))) as { amountUsd?: unknown; targetUserId?: unknown; note?: unknown };
+  const body = (await req.json().catch(() => null)) as { amountUsd?: unknown; targetUserId?: unknown; note?: unknown } | null;
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ error: "Invalid payload: expected a JSON object" }, { status: 400 });
+  }
   const amountUsd = typeof body.amountUsd === "number" ? body.amountUsd : 25;
   const cents = Math.round(amountUsd * 100);
-  if (!Number.isFinite(amountUsd) || cents <= 0 || cents > 1_000_000) {
+  if (("amountUsd" in body && typeof body.amountUsd !== "number") || !Number.isFinite(amountUsd) || cents <= 0 || cents > 1_000_000) {
     return NextResponse.json({ error: "Invalid topup amount: amountUsd must be between 0.01 and 10000" }, { status: 400 });
   }
 
+  if ("targetUserId" in body && typeof body.targetUserId !== "string") {
+    return NextResponse.json({ error: "Invalid payload: targetUserId must be a string" }, { status: 400 });
+  }
   const targetUserId = typeof body.targetUserId === "string" && body.targetUserId.trim() ? body.targetUserId.trim() : sessionUser.id;
   const target = await db.user.findUnique({ where: { id: targetUserId }, select: { id: true } });
   if (!target) {

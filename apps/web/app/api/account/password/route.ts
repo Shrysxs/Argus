@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getSessionUser, destroyAllSessions, createSession } from "@/lib/auth/session";
+import { getSessionUser, createSession } from "@/lib/auth/session";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
 import { validatePassword } from "@/lib/auth/validation";
 import { checkRateLimit, recordFailedAttempt } from "@/lib/auth/rate-limit";
@@ -29,8 +29,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Current password is incorrect." }, { status: 403 });
   }
 
-  await db.user.update({ where: { id: user.id }, data: { passwordHash: await hashPassword(body.newPassword) } });
-  await destroyAllSessions(user.id);
+  const passwordHash = await hashPassword(body.newPassword);
+  await db.$transaction([
+    db.user.update({ where: { id: user.id }, data: { passwordHash } }),
+    db.session.deleteMany({ where: { userId: user.id } }),
+  ]);
   await createSession(user.id);
   return NextResponse.json({ success: true });
 }

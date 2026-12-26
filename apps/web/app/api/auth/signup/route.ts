@@ -3,7 +3,7 @@ import { db } from "@/lib/db";
 import { hashPassword } from "@/lib/auth/password";
 import { validateEmail, validatePassword } from "@/lib/auth/validation";
 import { createSession } from "@/lib/auth/session";
-import { checkRateLimit, recordFailedAttempt } from "@/lib/auth/rate-limit";
+import { consumeRateLimit } from "@/lib/auth/rate-limit";
 import { recordSignupGrant, SIGNUP_GRANT_CENTS } from "@/lib/billing";
 
 export async function POST(request: Request) {
@@ -11,7 +11,7 @@ export async function POST(request: Request) {
     const clientIp = request.headers.get("x-forwarded-for")?.split(",")[0] ?? "127.0.0.1";
     const rateLimitKey = `signup:${clientIp}`;
 
-    const rateCheck = await checkRateLimit(rateLimitKey);
+    const rateCheck = await consumeRateLimit(rateLimitKey);
     if (!rateCheck.allowed) {
       return NextResponse.json(
         { error: `Too many signup attempts. Please try again in ${rateCheck.retryAfterSeconds} seconds.` },
@@ -21,7 +21,6 @@ export async function POST(request: Request) {
 
     const body = await request.json().catch(() => null);
     if (!body || typeof body !== "object") {
-      await recordFailedAttempt(rateLimitKey);
       return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
     }
 
@@ -29,13 +28,11 @@ export async function POST(request: Request) {
 
     const emailCheck = validateEmail(email);
     if (!emailCheck.valid) {
-      await recordFailedAttempt(rateLimitKey);
       return NextResponse.json({ error: emailCheck.error }, { status: 400 });
     }
 
     const passwordCheck = validatePassword(password);
     if (!passwordCheck.valid) {
-      await recordFailedAttempt(rateLimitKey);
       return NextResponse.json({ error: passwordCheck.error }, { status: 400 });
     }
 
@@ -46,7 +43,6 @@ export async function POST(request: Request) {
     });
 
     if (existingUser) {
-      await recordFailedAttempt(rateLimitKey);
       return NextResponse.json({ error: "Email is already registered." }, { status: 409 });
     }
 

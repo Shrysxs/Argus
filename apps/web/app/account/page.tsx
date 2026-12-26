@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { getSessionUser } from "@/lib/auth/session";
+import { getPageUser } from "@/lib/auth/session";
 import { db } from "@/lib/db";
 import { ANALYSIS_COST_CENTS, formatCents, listTransactions } from "@/lib/billing";
 import { formatDateTime } from "@/lib/format";
@@ -19,7 +19,7 @@ const KIND_LABEL: Record<string, string> = {
 };
 
 export default async function AccountPage() {
-  const user = await getSessionUser();
+  const user = await getPageUser();
   if (!user) redirect("/login?next=/account");
 
   const [txns, runs, sealed] = await Promise.all([

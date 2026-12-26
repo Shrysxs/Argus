@@ -20,7 +20,7 @@ export function VoteBadge({ vote, className }: { vote: string | null | undefined
   return (
     <span
       className={cn(
-        "inline-flex items-center rounded-sm border px-2 py-0.5 font-mono text-xs font-bold tracking-wider",
+        "inline-flex shrink-0 items-center whitespace-nowrap rounded-sm border px-2 py-0.5 font-mono text-xs font-bold tracking-wider",
         style ? [style, voteBgClass(vote)] : "border-border bg-muted text-muted-foreground",
         className,
       )}

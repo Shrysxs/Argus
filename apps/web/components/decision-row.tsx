@@ -34,7 +34,7 @@ export function DecisionRow({ d, showSeal = false }: { d: DecisionRowData; showS
           </span>
         </span>
         <span className="grid justify-items-start gap-1 sm:grid-cols-[7rem_minmax(0,1fr)] sm:items-center">
-          <VoteBadge vote={d.recommendation} className="whitespace-nowrap" />
+          <VoteBadge vote={d.recommendation} />
           <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
             <span className="tabular font-mono text-foreground">{d.confidence.toFixed(1)}%</span>
             {d.disagreement && d.recommendation !== "NONE" && <span className="hidden text-warning md:inline">Split</span>}

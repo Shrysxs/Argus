@@ -1,14 +1,23 @@
 import { NextResponse } from "next/server";
+import { TransactionRevertedError } from "@argus/chain-adapters";
 import { getSessionUser } from "@/lib/auth/session";
 import { checkRateLimit, recordFailedAttempt } from "@/lib/auth/rate-limit";
 import { db } from "@/lib/db";
 import { getChainAdapter, explorerTxUrl } from "@/lib/chain";
 import { buildSealPayload, isSealable } from "@/lib/analysis/seal-payload";
+import { expirePublicData } from "@/lib/public-data";
 
 export const maxDuration = 90;
 
 const RECORD_MAX_ATTEMPTS = 10;
 const BACKEND_PENDING = "backend_pending";
+
+function confirmationPending() {
+  return NextResponse.json(
+    { error: "The relayer seal is still being confirmed. Please try again shortly." },
+    { status: 202 },
+  );
+}
 
 /**
  * Seal a stored analysis on-chain.
@@ -63,9 +72,18 @@ export async function POST(req: Request) {
 
   const payload = buildSealPayload(row);
   const adapter = getChainAdapter();
+  const unsealed = { id, userId: user.id, sealed: false };
+  const unclaimed = { ...unsealed, sealedBy: null, txHash: null };
+  const pending = { ...unsealed, sealedBy: BACKEND_PENDING };
 
   try {
     if (typeof clientTxHash === "string") {
+      if (row.sealedBy === BACKEND_PENDING) {
+        return NextResponse.json(
+          { error: "A relayer seal is already in progress. Retry with the Argus relayer to confirm it." },
+          { status: 409 },
+        );
+      }
       const reused = await db.analyzeResult.findFirst({ where: { txHash: clientTxHash.toLowerCase() } });
       if (reused) {
         return NextResponse.json({ error: "This transaction is already linked to another analysis" }, { status: 409 });
@@ -82,7 +100,7 @@ export async function POST(req: Request) {
       }
 
       const updated = await db.analyzeResult.updateMany({
-        where: { id, userId: user.id, sealed: false },
+        where: unclaimed,
         data: {
           sealed: true,
           txHash: clientTxHash.toLowerCase(),
@@ -92,40 +110,65 @@ export async function POST(req: Request) {
         },
       });
       if (updated.count === 0) {
-        return NextResponse.json({ error: "Analysis was sealed concurrently" }, { status: 409 });
+        return NextResponse.json({ error: "A seal for this analysis is already in progress or has completed" }, { status: 409 });
       }
+      expirePublicData();
       return NextResponse.json({ txHash: clientTxHash.toLowerCase(), explorerUrl: explorerTxUrl(clientTxHash), signer: verified.sender });
     }
 
-    if (!adapter.signerConfigured) {
-      return NextResponse.json(
-        { error: "Backend signer is not configured. Connect a wallet to seal with your own signature." },
-        { status: 503 },
-      );
+    const retrying = row.sealedBy === BACKEND_PENDING;
+    let txHash = retrying ? row.txHash : null;
+    if (retrying && !txHash) return confirmationPending();
+
+    if (!retrying) {
+      if (!adapter.signerConfigured) {
+        return NextResponse.json(
+          { error: "Backend signer is not configured. Connect a wallet to seal with your own signature." },
+          { status: 503 },
+        );
+      }
+      const claimed = await db.analyzeResult.updateMany({
+        where: unclaimed,
+        data: { sealedBy: BACKEND_PENDING },
+      });
+      if (claimed.count === 0) return confirmationPending();
     }
 
-    // Claim the row so two concurrent requests cannot both send a transaction.
-    const claimed = await db.analyzeResult.updateMany({
-      where: { id, userId: user.id, sealed: false, sealedBy: null },
-      data: { sealedBy: BACKEND_PENDING },
-    });
-    if (claimed.count === 0) {
-      return NextResponse.json({ error: "A seal for this analysis is already in progress" }, { status: 409 });
-    }
-
-    let txHash: string;
     try {
-      ({ txHash } = await adapter.recordDecision(payload));
+      if (txHash) {
+        await adapter.verifyDecision(txHash, payload);
+      } else {
+        await adapter.recordDecision(payload, async (hash) => {
+          txHash = hash.toLowerCase();
+          const stored = await db.analyzeResult.updateMany({
+            where: { ...pending, txHash: null },
+            data: { txHash },
+          });
+          if (stored.count === 0) throw new Error("Could not save the submitted relayer transaction");
+        });
+      }
+      if (!txHash) throw new Error("Relayer did not report a submitted transaction");
+
+      const updated = await db.analyzeResult.updateMany({
+        where: { ...pending, txHash },
+        data: { sealed: true, sealedAt: new Date(), sealedBy: "backend" },
+      });
+      if (updated.count === 0) {
+        return NextResponse.json({ error: "The relayer seal was already resolved" }, { status: 409 });
+      }
+      expirePublicData();
+      return NextResponse.json({ txHash, explorerUrl: explorerTxUrl(txHash) });
     } catch (err) {
-      await db.analyzeResult.updateMany({ where: { id, sealedBy: BACKEND_PENDING }, data: { sealedBy: null } });
+      if (txHash && !(err instanceof TransactionRevertedError)) {
+        console.error("API /api/record: cannot confirm relayer seal", { id, txHash, error: err });
+        return confirmationPending();
+      }
+      await db.analyzeResult.updateMany({
+        where: { ...pending, txHash },
+        data: { sealedBy: null, txHash: null },
+      });
       throw err;
     }
-
-    await db.analyzeResult.update({
-      where: { id },
-      data: { sealed: true, txHash: txHash.toLowerCase(), sealedAt: new Date(), sealedBy: "backend" },
-    });
-    return NextResponse.json({ txHash, explorerUrl: explorerTxUrl(txHash) });
   } catch (err: unknown) {
     console.error("API /api/record execution error:", err);
     return NextResponse.json(

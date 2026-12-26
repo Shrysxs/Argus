@@ -1,8 +1,10 @@
 import { test, describe, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { checkRateLimit, recordFailedAttempt, resetRateLimit } from "../lib/auth/rate-limit";
+import { checkRateLimit, consumeRateLimit, recordFailedAttempt, resetRateLimit } from "../lib/auth/rate-limit";
 import { safeNextPath } from "../lib/safe-redirect";
+import { GET as scoreOutcomesHandler } from "../app/api/cron/score-outcomes/route";
 import { GET as healthHandler } from "../app/api/health/route";
+import { db } from "../lib/db";
 import { proxy } from "../proxy";
 import { NextRequest } from "next/server";
 
@@ -49,15 +51,77 @@ describe("rate limiter (Upstash REST backend)", () => {
     assert.equal((await checkRateLimit("k", 2)).allowed, true);
   });
 
+  test("consumes in a single pipeline and allows exactly five of twenty parallel requests", async () => {
+    process.env.UPSTASH_REDIS_REST_URL = "https://redis.test";
+    process.env.UPSTASH_REDIS_REST_TOKEN = "tok";
+    let count = 0;
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      assert.equal(url, "https://redis.test/pipeline");
+      assert.deepEqual(JSON.parse(String(init.body)), [
+        ["INCR", "argus:rl:parallel"],
+        ["PEXPIRE", "argus:rl:parallel", 900000, "NX"],
+        ["PTTL", "argus:rl:parallel"],
+      ]);
+      return Response.json([{ result: ++count }, { result: count === 1 ? 1 : 0 }, { result: 60_000 }]);
+    }) as typeof fetch;
+
+    const results = await Promise.all(Array.from({ length: 20 }, () => consumeRateLimit("parallel", 5)));
+    assert.equal(count, 20);
+    assert.equal(results.filter((result) => result.allowed).length, 5);
+    assert.ok(results.filter((result) => !result.allowed).every((result) => result.retryAfterSeconds === 60));
+  });
+
   test("fails open to the in-memory limiter when Upstash is unreachable", async () => {
     process.env.UPSTASH_REDIS_REST_URL = "https://redis.test";
     process.env.UPSTASH_REDIS_REST_TOKEN = "tok";
     globalThis.fetch = (async () => new Response("", { status: 500 })) as typeof fetch;
     assert.equal((await checkRateLimit("k2", 1)).allowed, true);
+    assert.equal((await consumeRateLimit("k2", 1)).allowed, true);
+    assert.equal((await consumeRateLimit("k2", 1)).allowed, false);
   });
 });
 
 describe("hardening", () => {
+  test("cron runs scoring and stale-charge recovery independently", async (t) => {
+    const savedSecret = process.env.CRON_SECRET;
+    process.env.CRON_SECRET = "hardening-test-secret";
+    t.after(() => {
+      if (savedSecret === undefined) delete process.env.CRON_SECRET;
+      else process.env.CRON_SECRET = savedSecret;
+    });
+    let failScoring = false;
+    const scoring = t.mock.fn(async (sql: TemplateStringsArray) => {
+      if (failScoring) throw new Error("scoring unavailable");
+      return sql[0]?.includes("COUNT") ? [{ remaining: 0n }] : [];
+    });
+    const refunds = t.mock.fn(async () => {
+      if (!failScoring) throw new Error("refund sweep unavailable");
+      return [];
+    });
+    const originalQuery = db.$queryRaw;
+    const originalCredits = db.creditTransaction;
+    Object.assign(db, {
+      $queryRaw: scoring,
+      creditTransaction: { findMany: refunds },
+    });
+    t.after(() => { Object.assign(db, { $queryRaw: originalQuery, creditTransaction: originalCredits }); });
+    assert.equal(db.$queryRaw, scoring);
+    assert.equal(db.creditTransaction.findMany, refunds);
+    const req = new Request("http://x/api/cron/score-outcomes", {
+      headers: { authorization: "Bearer hardening-test-secret" },
+    });
+
+    const scored = await scoreOutcomesHandler(req);
+    assert.equal(scored.status, 200);
+    assert.deepEqual(await scored.json(), { scored: 0, failed: [], remaining: 0, refunded: 0 });
+    failScoring = true;
+    const failed = await scoreOutcomesHandler(req);
+    assert.equal(failed.status, 500);
+    assert.equal((await failed.json()).refunded, 0);
+    assert.equal(scoring.mock.callCount(), 3);
+    assert.equal(refunds.mock.callCount(), 2);
+  });
+
   test("safeNextPath blocks open redirects", () => {
     assert.equal(safeNextPath("/history?filter=sealed"), "/history?filter=sealed");
     assert.equal(safeNextPath("https://evil.example"), "/syndicate");

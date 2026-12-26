@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import Link from "next/link";
 
-export default function ErrorPage({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {
+export default function ErrorPage({ error, unstable_retry }: { error: Error & { digest?: string }; unstable_retry: () => void }) {
   useEffect(() => {
     console.error(error);
   }, [error]);
@@ -17,7 +17,7 @@ export default function ErrorPage({ error, reset }: { error: Error & { digest?: 
       </p>
       {error.digest && <p className="mt-2 font-mono text-xs text-muted-foreground">Reference: {error.digest}</p>}
       <div className="mt-6 flex gap-3">
-        <button type="button" onClick={reset} className="inline-flex h-9 items-center rounded-sm bg-foreground px-4 text-xs font-semibold text-background">
+        <button type="button" onClick={unstable_retry} className="inline-flex h-9 items-center rounded-sm bg-foreground px-4 text-xs font-semibold text-background">
           Try again
         </button>
         <Link href="/" className="inline-flex h-9 items-center rounded-sm border border-border px-4 text-xs">

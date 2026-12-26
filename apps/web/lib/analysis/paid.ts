@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { fetchSnapshot } from "@argus/data-layer";
 import { db } from "@/lib/db";
-import { ANALYSIS_COST_CENTS, chargeCredits, grantCredits } from "@/lib/billing";
+import { ANALYSIS_COST_CENTS, chargeCredits, refundPendingCharge, refundStaleCharges } from "@/lib/billing";
 import { runAnalysis, type RunAnalysisInput } from "./run-analysis";
 import type { AnalysisResponse } from "./types";
 
@@ -12,23 +13,47 @@ export async function runPaidAnalysis(
   input: RunAnalysisInput & { costCents?: number },
 ): Promise<AnalysisResponse & { chargedCents: number }> {
   const cost = input.costCents ?? ANALYSIS_COST_CENTS;
-  const chargeRef = `pending:${randomUUID()}`;
-  if (cost > 0) await chargeCredits(input.userId, cost, "analysis", chargeRef);
+  if (cost <= 0) return { ...(await runAnalysis(input)), chargedCents: cost };
+
+  const snapshotId = randomUUID();
+  const chargeRef = `pending:${snapshotId}`;
+  await refundStaleCharges(input.userId);
+  await chargeCredits(input.userId, cost, "analysis", chargeRef);
 
   let result: AnalysisResponse;
   try {
-    result = await runAnalysis(input);
+    result = await runAnalysis({
+      ...input,
+      onEvent: (event) => {
+        if (event.type !== "result") input.onEvent?.(event);
+      },
+      deps: {
+        ...input.deps,
+        // A stored result remains traceable to its charge even if settlement is interrupted.
+        fetchSnapshot: async (asset) => ({
+          ...(await (input.deps?.fetchSnapshot ?? fetchSnapshot)(asset)),
+          snapshotId,
+        }),
+      },
+    });
   } catch (err) {
-    if (cost > 0) await grantCredits(input.userId, cost, "refund", chargeRef, "Analysis failed before completion");
+    await refundPendingCharge(input.userId, chargeRef, cost, "Analysis failed before completion").catch((refundError) => {
+      console.error("Analysis refund failed:", chargeRef, refundError);
+    });
     throw err;
   }
 
-  if (cost > 0) {
-    await db.creditTransaction.updateMany({ where: { reference: chargeRef }, data: { reference: result.id } });
-    if (result.responsiveCount === 0) {
-      await grantCredits(input.userId, cost, "refund", result.id, "No analyst produced a valid vote");
-      return { ...result, chargedCents: 0 };
-    }
+  let chargedCents = 0;
+  if (result.responsiveCount === 0) {
+    await refundPendingCharge(input.userId, chargeRef, cost, "No analyst produced a valid vote");
+  } else {
+    const settled = await db.creditTransaction.updateMany({
+      where: { userId: input.userId, kind: "analysis", reference: chargeRef },
+      data: { reference: result.id },
+    });
+    if (settled.count === 1) chargedCents = cost;
   }
-  return { ...result, chargedCents: cost };
+  const response = { ...result, chargedCents };
+  input.onEvent?.({ type: "result", result: response });
+  return response;
 }

@@ -2,10 +2,11 @@ import { isCallCorrect, summarizeTrackRecord, type ScoredCall, type TrackRecord 
 import type { VoteDirection } from "@argus/shared-types";
 import { AGENT_ROSTER } from "@/lib/agents";
 import { db } from "@/lib/db";
+import { outcomeEligible } from "@/lib/outcomes";
 
 const DAY_MS = 86_400_000;
 /** Bound the in-memory aggregation; move to an indexer/materialized view at scale (AGENTS.md §8). */
-const MAX_OUTCOMES = 5000;
+export const MAX_OUTCOMES = 5000;
 
 export interface LeaderboardRow {
   agentId: string;
@@ -35,26 +36,38 @@ export function rankLeaderboardRows(rows: readonly LeaderboardRow[]): Leaderboar
   );
 }
 
-export async function getLeaderboard(now = Date.now()): Promise<Leaderboard> {
-  const [outcomes, pendingDecisions] = await Promise.all([
-    db.decisionOutcome.findMany({
-      orderBy: { scoredAt: "desc" },
-      take: MAX_OUTCOMES,
-      select: {
-        returnPct: true,
-        flatBandPct: true,
-        correct: true,
-        analyzeResult: {
-          select: {
-            createdAt: true,
-            confidence: true,
-            agentVotes: { select: { agentId: true, status: true, vote: true, confidence: true } },
-          },
+export async function getLeaderboard(now = Date.now(), maxOutcomes = MAX_OUTCOMES): Promise<Leaderboard> {
+  const [counts] = await db.$queryRaw<[{ scored: bigint; pending: bigint; latest: string[] }]>`
+    SELECT COUNT(o.analyze_result_id) AS scored,
+           COUNT(*) FILTER (WHERE o.analyze_result_id IS NULL) AS pending,
+           ARRAY(
+             SELECT a.id
+             FROM decision_outcomes o
+             JOIN analyze_results a ON a.id = o.analyze_result_id
+             WHERE ${outcomeEligible}
+             ORDER BY o.scored_at DESC, o.analyze_result_id DESC
+             LIMIT ${maxOutcomes}
+           ) AS latest
+    FROM analyze_results a
+    LEFT JOIN decision_outcomes o ON o.analyze_result_id = a.id
+    WHERE ${outcomeEligible}
+  `;
+  const outcomes = await db.decisionOutcome.findMany({
+    where: { analyzeResultId: { in: counts.latest } },
+    orderBy: [{ scoredAt: "desc" }, { analyzeResultId: "desc" }],
+    select: {
+      returnPct: true,
+      flatBandPct: true,
+      correct: true,
+      analyzeResult: {
+        select: {
+          createdAt: true,
+          confidence: true,
+          agentVotes: { select: { agentId: true, status: true, vote: true, confidence: true } },
         },
       },
-    }),
-    db.analyzeResult.count({ where: { sealed: true, outcome: null, recommendation: { not: "NONE" } } }),
-  ]);
+    },
+  });
 
   const perAgent = new Map<string, { calls: ScoredCall[]; abstentions: number }>();
   const committee: ScoredCall[] = [];
@@ -83,5 +96,10 @@ export async function getLeaderboard(now = Date.now()): Promise<Leaderboard> {
     abstentions: e.abstentions,
     recent: e.calls.slice(0, 10).map((c) => c.correct),
   }));
-  return { agents: rankLeaderboardRows(agents), committee: summarizeTrackRecord(committee), scoredDecisions: outcomes.length, pendingDecisions };
+  return {
+    agents: rankLeaderboardRows(agents),
+    committee: summarizeTrackRecord(committee),
+    scoredDecisions: Number(counts.scored),
+    pendingDecisions: Number(counts.pending),
+  };
 }

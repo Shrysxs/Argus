@@ -133,7 +133,7 @@ export class BrowserMonadChainAdapter implements ChainAdapter {
     };
   }
 
-  async recordDecision(input: DecisionPayload): Promise<{ txHash: string }> {
+  async recordDecision(input: DecisionPayload, onSubmitted?: (txHash: string) => Promise<void>): Promise<{ txHash: string }> {
     const encoded = encodeDecision(input);
     const provider = this.getProvider();
 
@@ -176,6 +176,7 @@ export class BrowserMonadChainAdapter implements ChainAdapter {
         throw new Error(`Invalid transaction hash returned from wallet: ${txHash}`);
       }
 
+      await onSubmitted?.(txHash);
       await this.waitForReceipt(provider, txHash);
       return { txHash };
     } catch (err: any) {

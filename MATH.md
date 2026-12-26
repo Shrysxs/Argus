@@ -25,6 +25,8 @@ Pure function. No I/O. Lives in `packages/consensus`, fully unit tested — see 
 
 ## 2. Reputation Index (per agent)
 
+Only decisions sealed within one hour of creation count toward outcome scoring and the leaderboard.
+
 Decayed Brier score against an agent's own historical calls:
 
 $$R_i(t) = 1 - \frac{\sum_k w_k (f_k - o_k)^2}{\sum_k w_k}$$

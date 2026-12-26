@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
-import { checkRateLimit, recordFailedAttempt } from "@/lib/auth/rate-limit";
+import { consumeRateLimit } from "@/lib/auth/rate-limit";
+import { db } from "@/lib/db";
 import { DataFetchError, UnsupportedAssetError } from "@argus/data-layer";
 import { MIN_RESPONSIVE_AGENTS } from "@/lib/analysis/run-analysis";
 import { runPaidAnalysis } from "@/lib/analysis/paid";
-import { ANALYSIS_COST_CENTS, InsufficientCreditsError } from "@/lib/billing";
+import { ANALYSIS_COST_CENTS, InsufficientCreditsError, refundStaleCharges } from "@/lib/billing";
 import type { AnalysisEvent } from "@/lib/analysis/types";
 
 export { MIN_RESPONSIVE_AGENTS };
@@ -31,14 +32,13 @@ export async function POST(req: Request) {
   }
 
   const rateLimitKey = `analyze:${user.id}`;
-  const limitCheck = await checkRateLimit(rateLimitKey);
+  const limitCheck = await consumeRateLimit(rateLimitKey);
   if (!limitCheck.allowed) {
     return NextResponse.json(
       { error: "Rate limit exceeded for analysis runs. Please try again later.", retryAfterSeconds: limitCheck.retryAfterSeconds },
       { status: 429, headers: { "Retry-After": String(limitCheck.retryAfterSeconds ?? 60) } },
     );
   }
-  await recordFailedAttempt(rateLimitKey);
 
   const body = await req.json().catch(() => ({}));
   const asset = (typeof body.asset === "string" ? body.asset.trim() : "").toUpperCase() || "BTC";
@@ -46,10 +46,16 @@ export async function POST(req: Request) {
   const wantsStream = req.headers.get("accept")?.includes("text/event-stream");
 
   if (user.creditsCents < ANALYSIS_COST_CENTS) {
-    return NextResponse.json(
-      { error: new InsufficientCreditsError(ANALYSIS_COST_CENTS, user.creditsCents).message },
-      { status: 402 },
-    );
+    try {
+      await refundStaleCharges(user.id);
+      const account = await db.user.findUnique({ where: { id: user.id }, select: { creditsCents: true } });
+      const balance = account?.creditsCents ?? 0;
+      if (balance < ANALYSIS_COST_CENTS) throw new InsufficientCreditsError(ANALYSIS_COST_CENTS, balance);
+    } catch (err) {
+      if (!(err instanceof InsufficientCreditsError)) console.error("API /api/analyze balance check error:", err);
+      const { status, error } = describeError(err, asset);
+      return NextResponse.json({ error }, { status });
+    }
   }
 
   if (!wantsStream) {

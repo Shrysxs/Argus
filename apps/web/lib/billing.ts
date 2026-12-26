@@ -51,18 +51,83 @@ export async function chargeCredits(userId: string, cents: number, kind: CreditK
 /** Atomically credit `cents` and write the ledger row. */
 export async function grantCredits(userId: string, cents: number, kind: CreditKind, reference?: string, note?: string) {
   if (!Number.isInteger(cents) || cents <= 0) throw new RangeError("grantCredits: cents must be a positive integer");
-  return db.$transaction(async (tx: Tx) => {
-    const rows = await tx.$queryRaw<{ credits_cents: number }[]>`
-      UPDATE "users" SET "credits_cents" = "credits_cents" + ${cents}
-      WHERE "id" = ${userId}
-      RETURNING "credits_cents"`;
-    if (rows.length === 0) throw new Error("User not found");
-    const balance = Number(rows[0]!.credits_cents);
-    await tx.creditTransaction.create({
-      data: { userId, amountCents: cents, balanceAfterCents: balance, kind, reference, note },
-    });
-    return { balanceCents: balance };
+  return db.$transaction((tx: Tx) => creditUser(tx, userId, cents, kind, reference, note));
+}
+
+async function creditUser(tx: Tx, userId: string, cents: number, kind: CreditKind, reference?: string, note?: string) {
+  const rows = await tx.$queryRaw<{ credits_cents: number }[]>`
+    UPDATE "users" SET "credits_cents" = "credits_cents" + ${cents}
+    WHERE "id" = ${userId}
+    RETURNING "credits_cents"`;
+  if (rows.length === 0) throw new Error("User not found");
+  const balance = Number(rows[0]!.credits_cents);
+  await tx.creditTransaction.create({
+    data: { userId, amountCents: cents, balanceAfterCents: balance, kind, reference, note },
   });
+  return { balanceCents: balance };
+}
+
+const PENDING_PREFIX = "pending:";
+// The account page hides pending references instead of linking them as decision IDs.
+const REFUNDED_PREFIX = "pending:refunded:";
+
+export async function refundPendingCharge(userId: string, reference: string, cents: number, note: string) {
+  if (!reference.startsWith(PENDING_PREFIX) || reference.startsWith(REFUNDED_PREFIX) || cents <= 0) return false;
+  return db.$transaction(async (tx: Tx) => {
+    const snapshotId = reference.slice(PENDING_PREFIX.length);
+    const marker = `${REFUNDED_PREFIX}${snapshotId}`;
+    const claimed = await tx.creditTransaction.updateMany({
+      where: { userId, kind: "analysis", reference, amountCents: -cents },
+      data: { reference: marker },
+    });
+    if (claimed.count > 1) throw new Error("Multiple charges share a pending reference");
+    if (claimed.count !== 1) return false;
+
+    const previousRefund = await tx.creditTransaction.findFirst({
+      where: { userId, kind: "refund", reference },
+      select: { id: true },
+    });
+    if (previousRefund) return false;
+
+    const result = await tx.analyzeResult.findFirst({
+      where: { userId, snapshotId },
+      select: { id: true, responsiveCount: true },
+    });
+    if (result) {
+      await tx.creditTransaction.updateMany({
+        where: { userId, kind: "analysis", reference: marker },
+        data: { reference: result.id },
+      });
+      if (result.responsiveCount > 0) return false;
+    }
+    await creditUser(tx, userId, cents, "refund", result?.id ?? marker, result ? "No analyst produced a valid vote" : note);
+    return true;
+  });
+}
+
+export async function refundStaleCharges(userId?: string) {
+  const charges = await db.creditTransaction.findMany({
+    where: {
+      userId,
+      kind: "analysis",
+      amountCents: { lt: 0 },
+      reference: { startsWith: PENDING_PREFIX, not: { startsWith: REFUNDED_PREFIX } },
+      createdAt: { lt: new Date(Date.now() - 10 * 60 * 1000) },
+    },
+    orderBy: { createdAt: "asc" },
+    take: 25,
+    select: { id: true, userId: true, reference: true, amountCents: true },
+  });
+  let refunded = 0;
+  for (const charge of charges) {
+    if (!charge.reference) continue;
+    try {
+      if (await refundPendingCharge(charge.userId, charge.reference, -charge.amountCents, "Analysis timed out")) refunded++;
+    } catch (err) {
+      console.error("Stale analysis charge recovery failed:", charge.id, err);
+    }
+  }
+  return refunded;
 }
 
 /** Writes the signup grant ledger entry for a freshly created user (balance already set by the column default). */

@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import { TableScene } from "@/components/scenes";
 import Link from "next/link";
-import { getLeaderboard } from "@/lib/leaderboard";
+import { cachedLeaderboard } from "@/lib/public-data";
 import { OUTCOME_HORIZON_DAYS } from "@/lib/outcomes";
+import { MAX_OUTCOMES } from "@/lib/leaderboard";
 import { agentById } from "@/lib/agents";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { PageContainer, PageHeader } from "@/components/page-header";
@@ -30,21 +31,21 @@ function Streak({ recent }: { recent: boolean[] }) {
 }
 
 export default async function LeaderboardPage() {
-  const lb = await getLeaderboard();
+  const lb = await cachedLeaderboard();
 
   return (
     <PageContainer className="space-y-5">
       <LiveRefresh />
       <PageHeader
         title="Agent leaderboard"
-        description={`Every sealed decision is scored ${OUTCOME_HORIZON_DAYS} days later against the realized price move. Rankings use the reputation index (1 − time-decayed Brier score), which punishes confident mistakes.`}
+        description={`Only decisions sealed within one hour of creation count toward scoring and the leaderboard. Eligible decisions are scored against the price move over ${OUTCOME_HORIZON_DAYS} days from creation. Rankings use the reputation index (1 − time-decayed Brier score), which punishes confident mistakes.`}
       />
       <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
       <TableScene showStatus={false} zoom sizes="(min-width: 1280px) 908px, (min-width: 1024px) calc((100vw - 64px) * 2 / 3 * 1.12), (min-width: 640px) calc((100vw - 48px) * 1.12), calc((100vw - 32px) * 1.12)" />
       <dl className="grid grid-cols-2 gap-4 lg:grid-cols-1 lg:gap-3">
         {[
           ["Scored decisions", lb.scoredDecisions.toLocaleString()],
-          ["Awaiting horizon", lb.pendingDecisions.toLocaleString()],
+          ["Awaiting scoring", lb.pendingDecisions.toLocaleString()],
           ["Committee hit rate", lb.committee ? pct(lb.committee.hitRate) : "—"],
           ["Committee reputation", lb.committee ? lb.committee.reputation.toFixed(3) : "—"],
         ].map(([label, value]) => (
@@ -60,10 +61,13 @@ export default async function LeaderboardPage() {
         <div className="rounded-md border border-dashed border-border p-6 text-center">
           <p className="font-serif text-lg font-semibold">No outcomes scored yet</p>
           <p className="mx-auto mt-1 max-w-lg text-sm text-muted-foreground">
-            Decisions are scored automatically {OUTCOME_HORIZON_DAYS} days after they are sealed. Track records will appear here
-            as soon as the first horizon passes — nothing on this page is simulated.
+            Track records will appear here as eligible decisions are scored.
           </p>
         </div>
+      )}
+
+      {lb.scoredDecisions > MAX_OUTCOMES && (
+        <p className="text-sm text-muted-foreground">Rankings use the latest {MAX_OUTCOMES.toLocaleString()} scored decisions.</p>
       )}
 
       {lb.agents.every((a) => a.record === null) && (

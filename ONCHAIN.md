@@ -12,7 +12,7 @@
 ```ts
 interface ChainAdapter {
   chainId: number;
-  recordDecision(input: DecisionPayload): Promise<{ txHash: string }>;
+  recordDecision(input: DecisionPayload, onSubmitted?: (txHash: string) => Promise<void>): Promise<{ txHash: string }>;
   getDecisionLogs(filter?: LogFilter): Promise<DecisionRecord[]>;
   getWalletBalance(address: string): Promise<bigint>;
   connectWallet(): Promise<WalletSession>;

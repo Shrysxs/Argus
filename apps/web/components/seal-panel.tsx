@@ -41,6 +41,10 @@ export function SealPanel({ analysisId, payload }: { analysisId: string; payload
       } else {
         setBusy("Submitting via relayer…");
         const res = await sealAnalysis(analysisId);
+        if ("error" in res && typeof res.error === "string") {
+          setError(res.error);
+          return;
+        }
         setTxHash(res.txHash);
         router.refresh();
       }

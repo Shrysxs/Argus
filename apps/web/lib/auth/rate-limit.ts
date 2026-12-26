@@ -25,11 +25,16 @@ function memCheck(key: string, max: number): RateLimitResult {
   return { allowed: false, retryAfterSeconds: Math.ceil((r.resetAt - now) / 1000) };
 }
 
-function memRecord(key: string): void {
+function memRecord(key: string) {
   const now = Date.now();
   const r = memory.get(key);
-  if (!r || now > r.resetAt) memory.set(key, { count: 1, resetAt: now + WINDOW_MS });
-  else r.count += 1;
+  if (r && now <= r.resetAt) {
+    r.count += 1;
+    return r;
+  }
+  const entry = { count: 1, resetAt: now + WINDOW_MS };
+  memory.set(key, entry);
+  return entry;
 }
 
 // ------------------------------------------------------------------ upstash
@@ -39,7 +44,7 @@ function upstash(): { url: string; token: string } | null {
   return url && token ? { url: url.replace(/\/$/, ""), token } : null;
 }
 
-async function pipeline(cmds: (string | number)[][]): Promise<{ result: unknown }[]> {
+async function pipeline(cmds: (string | number)[][]): Promise<{ result: unknown; error?: string }[]> {
   const cfg = upstash()!;
   const res = await fetch(`${cfg.url}/pipeline`, {
     method: "POST",
@@ -72,9 +77,35 @@ export async function checkRateLimit(key: string, maxAttempts: number = MAX_ATTE
   }
 }
 
+export async function consumeRateLimit(key: string, maxAttempts: number = MAX_ATTEMPTS): Promise<RateLimitResult> {
+  if (upstash()) {
+    try {
+      const redis = redisKey(key);
+      const [count, expiry, ttl] = await pipeline([
+        ["INCR", redis],
+        ["PEXPIRE", redis, WINDOW_MS, "NX"],
+        ["PTTL", redis],
+      ]);
+      const n = Number(count?.result);
+      if (!Number.isInteger(n) || n < 1 || expiry?.error || ttl?.error) throw new Error("Upstash rate-limit command failed");
+      if (n <= maxAttempts) return { allowed: true };
+      const ms = Number(ttl?.result ?? WINDOW_MS);
+      return { allowed: false, retryAfterSeconds: Math.ceil((ms > 0 ? ms : WINDOW_MS) / 1000) };
+    } catch (err) {
+      console.error("rate-limit consume failed, falling back to memory:", err);
+    }
+  }
+  const { count, resetAt } = memRecord(key);
+  if (count <= maxAttempts) return { allowed: true };
+  return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((resetAt - Date.now()) / 1000)) };
+}
+
 /** Count one attempt against `key` (for login this is called only on failures). */
 export async function recordFailedAttempt(key: string): Promise<void> {
-  if (!upstash()) return memRecord(key);
+  if (!upstash()) {
+    memRecord(key);
+    return;
+  }
   try {
     await pipeline([
       ["INCR", redisKey(key)],
