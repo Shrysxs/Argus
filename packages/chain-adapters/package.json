@@ -16,11 +16,11 @@
   },
   "dependencies": {
     "@argus/shared-types": "*",
-    "viem": "^2.58.15"
+    "viem": "^2.58.16"
   },
   "devDependencies": {
     "@workspace/typescript-config": "*",
-    "tsx": "^4.23.16",
+    "tsx": "^4.23.18",
     "typescript": "^5"
   }
 }
