@@ -171,10 +171,3 @@ Deeper docs: [`AGENTS.md`](AGENTS.md) (architecture constitution) · [`MATH.md`]
 [`DATA.md`](DATA.md) · [`ONCHAIN.md`](ONCHAIN.md) · [`packages/ROADMAP.md`](packages/ROADMAP.md) ·
 [`docs/agent-prompt-changelog.md`](docs/agent-prompt-changelog.md)
 
-## Origin
-
-Argus started as *Penguin Protocol* at Monad Blitz Pune and has since been rebuilt for production use.
-
-## License
-
-[MIT](LICENSE)
